@@ -169,13 +169,19 @@
             <p class="hint">You can change it when needed.</p>
           </div>
         </div>
+        <div class="field" style="max-width:260px">
+          <label for="lastChapter">Last chapter to include (whole-book mode)</label>
+          <input id="lastChapter" type="number" min="1" max="99" placeholder="e.g. 12" />
+          <p class="hint">The app will scan from the starting chapter through this chapter, detecting chapter boundaries automatically.</p>
+        </div>
         <div class="actions">
           <button class="btn primary" id="generateBtn" type="button">Generate &amp; check links</button>
+          <button class="btn secondary" id="generateBookBtn" type="button">Generate whole book</button>
           <button class="btn secondary" id="saveBtn" type="button" disabled>Save links</button>
           <button class="btn quiet" id="resetBtn" type="button">Reset</button>
         </div>
         <div class="check-status" id="verificationStatus" role="status" aria-live="polite">
-          Up to 8 pages are checked together. For URLs containing ch1_p1-style numbering, the app automatically moves to the next chapter when the current chapter ends, keeping page numbers continuous.
+          Use “Generate whole book” to scan up to your chosen final chapter. When you save once, links are automatically split into their own chapter groups. “Download all pages” remains available for all saved chapters.
         </div>
 
         <div class="preview">
@@ -257,6 +263,7 @@
       const baseUrl = $('baseUrl');
       const endNumber = $('endNumber');
       const startNumber = $('startNumber');
+      const lastChapter = $('lastChapter');
       const linkList = $('linkList');
       const linkCount = $('linkCount');
       const saveBtn = $('saveBtn');
@@ -382,7 +389,7 @@
       }
       function setGenerationBusy(busy) {
         isGenerating = busy;
-        ['baseUrl', 'endNumber', 'startNumber', 'generateBtn', 'resetBtn'].forEach(id => {
+        ['baseUrl', 'endNumber', 'startNumber', 'lastChapter', 'generateBtn', 'generateBookBtn', 'resetBtn'].forEach(id => {
           $(id).disabled = busy;
         });
         saveBtn.disabled = busy || generatedLinks.length === 0;
@@ -412,27 +419,44 @@
         });
       }
 
-      async function generate() {
+      async function generate(targetChapter = null) {
+        const bookMode = Number.isInteger(targetChapter);
         const raw = baseUrl.value.trim();
         if (!raw) { showToast('Please enter a starting link.', true); baseUrl.focus(); return; }
         const info = parseAndDetect(raw);
         if (info.error) { showToast(info.error, true); baseUrl.focus(); return; }
         const start = Number(startNumber.value);
-        const end = Number(endNumber.value);
+        const end = bookMode ? start + 999 : Number(endNumber.value);
         if (!Number.isInteger(start) || start < 0) { showToast('Enter a valid starting number.', true); startNumber.focus(); return; }
-        if (!Number.isInteger(end) || end < 1) { showToast('Enter a valid ending number.', true); endNumber.focus(); return; }
+        if (bookMode) {
+          if (!Number.isInteger(info.chapterNumber)) {
+            showToast('Whole-book mode requires a chapter URL such as ch1_p1.jpg.', true);
+            baseUrl.focus();
+            return;
+          }
+          if (targetChapter < info.chapterNumber || targetChapter > 99) {
+            showToast('Choose a final chapter that is not before the starting chapter.', true);
+            lastChapter.focus();
+            return;
+          }
+        }
+        if (!bookMode && (!Number.isInteger(end) || end < 1)) { showToast('Enter a valid ending number.', true); endNumber.focus(); return; }
         if (end < start) { showToast('Ending number must be greater than or equal to starting number.', true); endNumber.focus(); return; }
         const total = end - start + 1;
-        if (total > 1000) { showToast('For safety, generate up to 1,000 links at a time.', true); return; }
+        if (!bookMode && total > 1000) { showToast('For safety, generate up to 1,000 links at a time.', true); return; }
 
         generatedLinks = [];
         renderPreview();
         const status = $('verificationStatus');
         status.className = 'check-status active';
-        status.textContent = 'Starting parallel page checks…';
+        status.textContent = bookMode
+          ? 'Scanning from Chapter ' + info.chapterNumber + ' through Chapter ' + targetChapter + '…'
+          : 'Starting parallel page checks…';
         setGenerationBusy(true);
 
         let failedNumber = null;
+        let bookCompleted = false;
+        let pageLimitReached = false;
         let activeChapter = Number.isInteger(info.chapterNumber) ? info.chapterNumber : null;
         try {
           for (let batchStart = start; batchStart <= end; batchStart += VERIFY_BATCH_SIZE) {
@@ -459,7 +483,15 @@
                 found = await checkImagePage(currentUrl);
               }
 
-              // A missing final page may mean this chapter has ended. Try the same continuous
+              // In whole-book mode, a missing page in the selected final chapter marks
+              // the end of the requested book range. Do not fetch chapters beyond the user's choice.
+              if (!found && bookMode && activeChapter >= targetChapter) {
+                bookCompleted = true;
+                status.textContent = 'Reached the end of Chapter ' + targetChapter + '. Finalizing ' + generatedLinks.length + ' verified page(s)…';
+                break;
+              }
+
+              // A missing page may mean this chapter has ended. Try the same continuous
               // page number in the next chapter (ch1_p13 -> ch2_p13) before stopping.
               if (!found && activeChapter !== null) {
                 const nextChapter = activeChapter + 1;
@@ -494,6 +526,14 @@
             status.className = 'check-status error';
             status.textContent = 'Stopped at page ' + failedNumber + ': it was not found after retry, and the next chapter page was also unavailable. ' + generatedLinks.length + ' verified link(s) were generated.';
             showToast('Stopped at page ' + failedNumber + ' after checking the next chapter.', true);
+          } else if (bookCompleted) {
+            status.className = 'check-status success';
+            status.textContent = 'Whole book scan complete: reached the end of Chapter ' + targetChapter + '. Generated ' + generatedLinks.length + ' verified page(s), ready to save by chapter.';
+            showToast('Whole book generated through Chapter ' + targetChapter + '.');
+          } else if (bookMode && activeChapter < targetChapter) {
+            status.className = 'check-status error';
+            status.textContent = 'The 1,000-page safety limit was reached before Chapter ' + targetChapter + '. Save these links and continue from the next page.';
+            showToast('Stopped at the 1,000-page safety limit.', true);
           } else {
             status.className = 'check-status success';
             status.textContent = 'Complete: all ' + generatedLinks.length + ' page(s) loaded successfully.';
@@ -932,10 +972,19 @@
       }
 
       baseUrl.addEventListener('input', updateDetected);
-      $('generateBtn').addEventListener('click', generate);
+      $('generateBtn').addEventListener('click', () => generate());
+      $('generateBookBtn').addEventListener('click', () => {
+        const finalChapter = Number(lastChapter.value);
+        if (!Number.isInteger(finalChapter) || finalChapter < 1) {
+          showToast('Enter the last chapter number for this book.', true);
+          lastChapter.focus();
+          return;
+        }
+        generate(finalChapter);
+      });
       saveBtn.addEventListener('click', openSaveModal);
       $('resetBtn').addEventListener('click', () => {
-        baseUrl.value = ''; endNumber.value = ''; startNumber.value = ''; $('detectedText').textContent = '';
+        baseUrl.value = ''; endNumber.value = ''; startNumber.value = ''; lastChapter.value = ''; $('detectedText').textContent = '';
         generatedLinks = [];
         $('verificationStatus').className = 'check-status';
         $('verificationStatus').textContent = 'Up to 8 pages are checked together. For URLs containing ch1_p1-style numbering, the app automatically moves to the next chapter when the current chapter ends, keeping page numbers continuous.';
