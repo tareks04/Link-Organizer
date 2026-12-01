@@ -211,6 +211,15 @@
           <p class="hint">Uses only links already saved for the selected subject. Each chapter becomes a separate PDF inside one ZIP.</p>
         </div>
         <button class="btn primary" id="downloadBookZipBtn" type="button" style="width:100%" disabled>Download book as ZIP</button>
+        <div class="field" style="margin:12px 0 6px">
+          <label for="zipRelayUrl">Image relay URL (for CORS)</label>
+          <input id="zipRelayUrl" type="url" placeholder="https://your-worker.example.workers.dev" spellcheck="false" />
+          <p class="hint" id="zipRelayHint">Automatically checks the relay saved in PDF-generate website settings. You can also paste the same Cloudflare Worker URL here.</p>
+          <div class="saved-controls">
+            <button class="mini" id="saveZipRelayBtn" type="button">Save relay URL</button>
+            <button class="mini" id="testZipRelayBtn" type="button">Test relay</button>
+          </div>
+        </div>
         <div class="global-download-status" id="bookZipStatus" role="status" aria-live="polite"></div>
         <div class="global-download-status" id="globalDownloadStatus" role="status" aria-live="polite"></div>
         <div class="saved-list" id="savedList">
@@ -1060,6 +1069,89 @@
         return new Blob([...localParts, ...centralParts, end], { type: 'application/zip' });
       }
 
+      function normalizeRelayEndpoint(value) {
+        return String(value || '').trim().replace(/\\/+$/, '');
+      }
+      function getConfiguredRelayUrl() {
+        const manual = normalizeRelayEndpoint($('zipRelayUrl').value);
+        if (manual) return manual;
+        try {
+          const shared = JSON.parse(localStorage.getItem('spl_web_data') || '{}');
+          return normalizeRelayEndpoint(shared && shared.settings && shared.settings.relay);
+        } catch { return ''; }
+      }
+      function loadZipRelayUrl() {
+        let saved = '';
+        try { saved = localStorage.getItem('linkOrganizerImageRelayUrl_v1') || ''; } catch { /* storage unavailable */ }
+        if (!saved) {
+          try {
+            const shared = JSON.parse(localStorage.getItem('spl_web_data') || '{}');
+            saved = shared && shared.settings && shared.settings.relay || '';
+          } catch { /* no shared PDF Generator settings */ }
+        }
+        $('zipRelayUrl').value = normalizeRelayEndpoint(saved);
+        $('zipRelayHint').textContent = saved
+          ? 'Relay URL loaded from your saved browser settings. Save or test it below.'
+          : 'No saved relay URL found. Paste the Cloudflare Worker URL used by PDF-generate website Settings.';
+      }
+      async function testZipRelay() {
+        const endpoint = normalizeRelayEndpoint($('zipRelayUrl').value || getConfiguredRelayUrl());
+        const status = $('bookZipStatus');
+        if (!endpoint) {
+          status.textContent = 'No relay URL found. Open PDF-generate website → Settings, copy its Optional Relay Endpoint URL, and paste it here.';
+          showToast('Relay URL is required for cross-origin image downloads.', true);
+          return;
+        }
+        try {
+          status.textContent = 'Testing image relay…';
+          const response = await fetch(endpoint + '/health', { method: 'GET', headers: { Accept: 'application/json' } });
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          const data = await response.json();
+          if (!data.ok) throw new Error('Unexpected health response');
+          $('zipRelayUrl').value = endpoint;
+          status.textContent = 'Relay connected ✓ — ' + endpoint;
+          showToast('Image relay connection successful.');
+        } catch (error) {
+          status.textContent = 'Relay test failed: ' + (error && error.message ? error.message : 'network/CORS error') +
+            '. Check the Worker URL, ALLOWED_ORIGINS and ALLOWED_DOMAINS.';
+          showToast('Could not connect to image relay.', true);
+        }
+      }
+      async function fetchSavedImageBytes(url) {
+        const relay = getConfiguredRelayUrl();
+        const target = relay
+          ? relay + (relay.includes('?') ? '&' : '?') + 'url=' + encodeURIComponent(url)
+          : url;
+        let response;
+        try {
+          response = await fetch(target, {
+            method: 'GET',
+            mode: 'cors',
+            credentials: 'omit',
+            headers: { Accept: 'image/jpeg,image/*;q=0.8' }
+          });
+        } catch (error) {
+          if (!relay) {
+            throw new Error('Browser CORS blocked this saved image. Configure the Cloudflare Worker URL used by PDF-generate website in the Image relay URL field.');
+          }
+          throw new Error('Relay request failed. Check Worker URL, ALLOWED_ORIGINS and ALLOWED_DOMAINS. ' +
+            (error && error.message ? error.message : 'Network error.'));
+        }
+
+        if (!response.ok) {
+          let detail = '';
+          try {
+            const data = await response.clone().json();
+            detail = data && data.error ? ': ' + data.error : '';
+          } catch { /* upstream may not return JSON */ }
+          throw new Error((relay ? 'Relay' : 'Image server') + ' returned HTTP ' + response.status + detail);
+        }
+
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        const info = readJpegInfo(bytes);
+        return { bytes, info, url };
+      }
+
       async function downloadBookZip() {
         if (downloadInProgress) return;
         const subject = $('bookSubjectSelect').value;
@@ -1099,13 +1191,7 @@
             const batchSize = 4;
             for (let start = 0; start < group.links.length; start += batchSize) {
               const batch = group.links.slice(start, start + batchSize);
-              const results = await Promise.allSettled(batch.map(async url => {
-                const response = await fetch(url, { mode: 'cors', credentials: 'omit' });
-                if (!response.ok) throw new Error('HTTP ' + response.status);
-                const bytes = new Uint8Array(await response.arrayBuffer());
-                const info = readJpegInfo(bytes);
-                return { bytes, info, url };
-              }));
+              const results = await Promise.allSettled(batch.map(url => fetchSavedImageBytes(url)));
 
               const failedIndex = results.findIndex(result => result.status === 'rejected');
               if (failedIndex !== -1) {
@@ -1210,8 +1296,23 @@
         $('downloadBookZipBtn').disabled = downloadInProgress || !$('bookSubjectSelect').value;
       });
       $('downloadBookZipBtn').addEventListener('click', downloadBookZip);
+      $('saveZipRelayBtn').addEventListener('click', () => {
+        const endpoint = normalizeRelayEndpoint($('zipRelayUrl').value);
+        try {
+          if (endpoint) localStorage.setItem('linkOrganizerImageRelayUrl_v1', endpoint);
+          else localStorage.removeItem('linkOrganizerImageRelayUrl_v1');
+          $('zipRelayHint').textContent = endpoint
+            ? 'Relay URL saved in this browser. Use Test relay before downloading a book.'
+            : 'Manual relay override cleared. The app will check PDF-generate website settings.';
+          showToast(endpoint ? 'Relay URL saved.' : 'Manual relay URL cleared.');
+        } catch {
+          showToast('Could not save relay URL in browser storage.', true);
+        }
+      });
+      $('testZipRelayBtn').addEventListener('click', testZipRelay);
       $('importBtn').addEventListener('click', () => $('importFile').click());
       $('importFile').addEventListener('change', event => importJson(event.target.files[0]));
+      loadZipRelayUrl();
       renderPreview(); renderSaved();
     })();
   </script>
