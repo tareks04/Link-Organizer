@@ -62,6 +62,10 @@
     input:focus, select:focus { border-color: rgba(115,167,255,.8); box-shadow: 0 0 0 3px rgba(115,167,255,.13); }
     .number-row { display: grid; grid-template-columns: 1fr 1fr; gap: 13px; }
     .detected { color: var(--green); font-size: 11px; font-weight: 650; margin-top: 6px; min-height: 16px; }
+    .check-status { margin-top: 12px; min-height: 40px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 11px; background: rgba(7,15,27,.42); color: var(--muted); font-size: 12px; }
+    .check-status.active { color: #a9caff; border-color: rgba(115,167,255,.32); }
+    .check-status.success { color: var(--green); border-color: rgba(65,201,154,.28); }
+    .check-status.error { color: #ff9aa2; border-color: rgba(255,115,125,.34); }
     .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
     .btn { border: 0; border-radius: 12px; min-height: 45px; padding: 0 17px; cursor: pointer; font-weight: 750; transition: transform .15s, opacity .15s, filter .15s; }
     .btn:hover { transform: translateY(-1px); filter: brightness(1.06); }
@@ -166,9 +170,12 @@
           </div>
         </div>
         <div class="actions">
-          <button class="btn primary" id="generateBtn" type="button">Generate links</button>
+          <button class="btn primary" id="generateBtn" type="button">Generate &amp; check links</button>
           <button class="btn secondary" id="saveBtn" type="button" disabled>Save links</button>
           <button class="btn quiet" id="resetBtn" type="button">Reset</button>
+        </div>
+        <div class="check-status" id="verificationStatus" role="status" aria-live="polite">
+          Each numbered URL is checked as an image before it is added. If a page fails to load, it is retried once; two failed checks for the same page stop generation.
         </div>
 
         <div class="preview">
@@ -260,6 +267,7 @@
       let groups = loadGroups();
       let toastTimer;
       let downloadInProgress = false;
+      let isGenerating = false;
 
       function loadGroups() {
         try {
@@ -327,7 +335,7 @@
       }
       function renderPreview() {
         linkCount.textContent = `${generatedLinks.length} ${generatedLinks.length === 1 ? 'link' : 'links'}`;
-        saveBtn.disabled = generatedLinks.length === 0;
+        saveBtn.disabled = generatedLinks.length === 0 || isGenerating;
         if (!generatedLinks.length) {
           linkList.innerHTML = '<div class="empty">No links generated yet.</div>';
           return;
@@ -341,7 +349,39 @@
         });
         linkList.replaceChildren(fragment);
       }
-      function generate() {
+      function setGenerationBusy(busy) {
+        isGenerating = busy;
+        ['baseUrl', 'endNumber', 'startNumber', 'generateBtn', 'resetBtn'].forEach(id => {
+          $(id).disabled = busy;
+        });
+        saveBtn.disabled = busy || generatedLinks.length === 0;
+      }
+
+      function checkImagePage(url) {
+        return new Promise(resolve => {
+          let settled = false;
+          let timer;
+          try {
+            const image = new Image();
+            const finish = found => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              image.onload = null;
+              image.onerror = null;
+              resolve(found);
+            };
+            timer = setTimeout(() => finish(false), 10000);
+            image.onload = () => finish(image.naturalWidth > 0 && image.naturalHeight > 0);
+            image.onerror = () => finish(false);
+            image.src = url;
+          } catch {
+            resolve(false);
+          }
+        });
+      }
+
+      async function generate() {
         const raw = baseUrl.value.trim();
         if (!raw) { showToast('Please enter a starting link.', true); baseUrl.focus(); return; }
         const info = parseAndDetect(raw);
@@ -353,10 +393,54 @@
         if (end < start) { showToast('Ending number must be greater than or equal to starting number.', true); endNumber.focus(); return; }
         const total = end - start + 1;
         if (total > 1000) { showToast('For safety, generate up to 1,000 links at a time.', true); return; }
+
         generatedLinks = [];
-        for (let n = start; n <= end; n++) generatedLinks.push(buildUrl(info, n));
         renderPreview();
-        showToast(`${generatedLinks.length} links generated.`);
+        const status = $('verificationStatus');
+        status.className = 'check-status active';
+        status.textContent = 'Starting page checks…';
+        setGenerationBusy(true);
+
+        let failedNumber = null;
+        try {
+          for (let n = start; n <= end; n++) {
+            const url = buildUrl(info, n);
+            const current = n - start + 1;
+            status.textContent = 'Checking page ' + n + ' (' + current + ' of ' + total + ')…';
+
+            let found = await checkImagePage(url);
+            if (!found) {
+              status.textContent = 'Page ' + n + ' did not load. Retrying once…';
+              found = await checkImagePage(url);
+            }
+
+            if (!found) {
+              failedNumber = n;
+              break;
+            }
+
+            generatedLinks.push(url);
+            renderPreview();
+            status.textContent = 'Verified page ' + n + '. ' + generatedLinks.length + ' valid link(s) added; checking the next page…';
+          }
+
+          if (failedNumber !== null) {
+            status.className = 'check-status error';
+            status.textContent = 'Stopped at page ' + failedNumber + ': it failed both checks. ' + generatedLinks.length + ' verified link(s) were generated. Fix the source or starting number to continue.';
+            showToast('Stopped at page ' + failedNumber + ' after 2 failed checks.', true);
+          } else {
+            status.className = 'check-status success';
+            status.textContent = 'Complete: all ' + generatedLinks.length + ' page(s) loaded successfully.';
+            showToast(generatedLinks.length + ' verified link(s) generated.');
+          }
+        } catch (error) {
+          status.className = 'check-status error';
+          status.textContent = 'Generation stopped because a page check could not be completed: ' + (error && error.message ? error.message : 'unknown error') + '.';
+          showToast('Could not complete page checking.', true);
+        } finally {
+          setGenerationBusy(false);
+          renderPreview();
+        }
       }
       function openSaveModal() {
         if (!generatedLinks.length) return;
@@ -724,7 +808,10 @@
       saveBtn.addEventListener('click', openSaveModal);
       $('resetBtn').addEventListener('click', () => {
         baseUrl.value = ''; endNumber.value = ''; startNumber.value = ''; $('detectedText').textContent = '';
-        generatedLinks = []; renderPreview(); baseUrl.focus();
+        generatedLinks = [];
+        $('verificationStatus').className = 'check-status';
+        $('verificationStatus').textContent = 'Each numbered URL is checked as an image before it is added. If a page fails to load, it is retried once; two failed checks for the same page stop generation.';
+        renderPreview(); baseUrl.focus();
       });
       subjectSelect.addEventListener('change', updateChapterOptions);
       chapterSelect.addEventListener('change', () => { confirmSave.disabled = !chapterSelect.value; });
