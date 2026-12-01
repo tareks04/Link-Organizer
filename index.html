@@ -1070,7 +1070,7 @@
       }
 
       function normalizeRelayEndpoint(value) {
-        return String(value || '').trim().replace(/\\/+$/, '');
+        return String(value || '').trim().replace(/\/+$/, '');
       }
       function getConfiguredRelayUrl() {
         const manual = normalizeRelayEndpoint($('zipRelayUrl').value);
