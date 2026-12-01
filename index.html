@@ -216,6 +216,7 @@
           <input id="zipRelayUrl" type="url" placeholder="https://your-worker.example.workers.dev" spellcheck="false" />
           <p class="hint" id="zipRelayHint">Automatically checks the relay saved in PDF-generate website settings. You can also paste the same Cloudflare Worker URL here.</p>
           <div class="saved-controls">
+            <button class="mini" id="loadSharedRelayBtn" type="button">Load PDF Generator relay</button>
             <button class="mini" id="saveZipRelayBtn" type="button">Save relay URL</button>
             <button class="mini" id="testZipRelayBtn" type="button">Test relay</button>
           </div>
@@ -1094,6 +1095,26 @@
           ? 'Relay URL loaded from your saved browser settings. Save or test it below.'
           : 'No saved relay URL found. Paste the Cloudflare Worker URL used by PDF-generate website Settings.';
       }
+      function loadSharedPdfGeneratorRelay() {
+        try {
+          const shared = JSON.parse(localStorage.getItem('spl_web_data') || '{}');
+          const endpoint = normalizeRelayEndpoint(shared && shared.settings && shared.settings.relay);
+          if (!endpoint) {
+            $('zipRelayHint').textContent = 'PDF Generator browser settings do not contain a saved relay URL. Open PDF-generate website → Settings → Optional Relay Endpoint URL, save it, or paste the Worker URL here.';
+            $('bookZipStatus').textContent = 'No relay URL was found in the shared PDF Generator settings.';
+            return false;
+          }
+          $('zipRelayUrl').value = endpoint;
+          $('zipRelayHint').textContent = 'Loaded the saved Cloudflare Worker URL from PDF-generate website settings. Click Test relay to confirm it works.';
+          $('bookZipStatus').textContent = 'Relay URL loaded from PDF Generator settings.';
+          return true;
+        } catch {
+          $('zipRelayHint').textContent = 'Could not read the PDF Generator settings. Paste the Cloudflare Worker URL manually.';
+          $('bookZipStatus').textContent = 'Could not read shared browser settings.';
+          return false;
+        }
+      }
+
       async function testZipRelay() {
         const endpoint = normalizeRelayEndpoint($('zipRelayUrl').value || getConfiguredRelayUrl());
         const status = $('bookZipStatus');
@@ -1172,6 +1193,13 @@
           links: [...group.links]
         }));
         const status = $('bookZipStatus');
+        const relay = getConfiguredRelayUrl();
+        if (!relay) {
+          status.textContent = 'ZIP download needs a Cloudflare Worker URL. Click “Load PDF Generator relay”; if none is found, copy the URL from PDF-generate website → Settings → Optional Relay Endpoint URL and paste it here, then click Save relay URL and Test relay.';
+          $('zipRelayUrl').focus();
+          showToast('Image relay URL is missing. ZIP download was not started.', true);
+          return;
+        }
         downloadInProgress = true;
         setDownloadButtonsDisabled(true);
         status.textContent = 'Preparing ' + subject + ' from ' + bookGroups.length + ' saved chapter(s)…';
@@ -1296,6 +1324,10 @@
         $('downloadBookZipBtn').disabled = downloadInProgress || !$('bookSubjectSelect').value;
       });
       $('downloadBookZipBtn').addEventListener('click', downloadBookZip);
+      $('loadSharedRelayBtn').addEventListener('click', () => {
+        if (loadSharedPdfGeneratorRelay()) showToast('PDF Generator relay loaded.');
+        else showToast('No saved PDF Generator relay found.', true);
+      });
       $('saveZipRelayBtn').addEventListener('click', () => {
         const endpoint = normalizeRelayEndpoint($('zipRelayUrl').value);
         try {
