@@ -499,7 +499,7 @@
       function getChapterFromLink(link) {
         try {
           const url = new URL(link);
-          const match = (url.pathname + url.search).match(/(?:^|\\/)ch(\\d+)(?=[_./?&-]|$)/i);
+          const match = (url.pathname + url.search).match(/ch(\d+)/i);
           return match ? Number(match[1]) : null;
         } catch { return null; }
       }
