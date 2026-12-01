@@ -175,7 +175,7 @@
           <button class="btn quiet" id="resetBtn" type="button">Reset</button>
         </div>
         <div class="check-status" id="verificationStatus" role="status" aria-live="polite">
-          Up to 8 pages are checked together for speed. Each failed page is retried once; if the retry also fails, generation stops at that page.
+          Up to 8 pages are checked together. For URLs containing ch1_p1-style numbering, the app automatically moves to the next chapter when the current chapter ends, keeping page numbers continuous.
         </div>
 
         <div class="preview">
@@ -297,12 +297,18 @@
         let url;
         try { url = new URL(raw.trim()); } catch { return { error: 'Enter a valid URL, including https:// or http://.' }; }
         if (!['http:', 'https:'].includes(url.protocol)) return { error: 'Only http:// and https:// links are supported.' };
-        // Find the final number in the path or query, never in the domain name.
+        // Detect chapter marker separately from the final page number (for example ch1_p1.jpg).
         const combined = url.pathname + url.search;
+        const chapterMatch = combined.match(/(ch)(\d+)/i);
+        const chapterInfo = chapterMatch ? {
+          chapterNumber: Number(chapterMatch[2]),
+          chapterPadding: chapterMatch[2].length
+        } : {};
+        // Find the final number in the path or query, never in the domain name.
         const matches = [...combined.matchAll(/\d+/g)];
-        if (!matches.length) return { url, number: 1, padding: 0, location: 'append' };
+        if (!matches.length) return { url, number: 1, padding: 0, location: 'append', ...chapterInfo };
         const last = matches[matches.length - 1];
-        return { url, number: Number(last[0]), padding: last[0].length, location: 'replace', token: last[0], index: last.index };
+        return { url, number: Number(last[0]), padding: last[0].length, location: 'replace', token: last[0], index: last.index, ...chapterInfo };
       }
       function buildUrl(info, number) {
         if (info.location === 'append') {
@@ -318,6 +324,18 @@
         copy.pathname = replaced.slice(0, pathLength) || '/';
         copy.search = replaced.slice(pathLength);
         return copy.href;
+      }
+      function buildUrlForChapter(info, pageNumber, chapterNumber) {
+        const pageUrl = new URL(buildUrl(info, pageNumber));
+        if (!Number.isInteger(info.chapterNumber) || !Number.isInteger(chapterNumber)) return pageUrl.href;
+        const combined = pageUrl.pathname + pageUrl.search;
+        const replaced = combined.replace(/(ch)(\d+)/i, (match, prefix) =>
+          prefix + String(chapterNumber).padStart(info.chapterPadding, '0')
+        );
+        const pathLength = pageUrl.pathname.length;
+        pageUrl.pathname = replaced.slice(0, pathLength) || '/';
+        pageUrl.search = replaced.slice(pathLength);
+        return pageUrl.href;
       }
       function updateDetected() {
         const raw = baseUrl.value.trim();
@@ -403,25 +421,49 @@
         setGenerationBusy(true);
 
         let failedNumber = null;
+        let activeChapter = Number.isInteger(info.chapterNumber) ? info.chapterNumber : null;
         try {
           for (let batchStart = start; batchStart <= end; batchStart += VERIFY_BATCH_SIZE) {
             const batchEnd = Math.min(batchStart + VERIFY_BATCH_SIZE - 1, end);
+            const batchChapter = activeChapter;
             const batch = [];
             for (let n = batchStart; n <= batchEnd; n++) {
-              batch.push({ number: n, url: buildUrl(info, n) });
+              batch.push({ number: n, url: buildUrlForChapter(info, n, batchChapter) });
             }
 
             status.textContent = 'Checking pages ' + batchStart + '–' + batchEnd + ' of ' + end + ' together…';
             const firstPass = await Promise.all(batch.map(entry => checkImagePage(entry.url)));
 
-            // Results are committed in numeric order even though checks run in parallel.
+            // Commit in numeric order. If a chapter changes within this batch, check the new chapter URL.
             for (let i = 0; i < batch.length; i++) {
               const entry = batch[i];
-              let found = firstPass[i];
+              let currentUrl = buildUrlForChapter(info, entry.number, activeChapter);
+              let found = activeChapter === batchChapter
+                ? firstPass[i]
+                : await checkImagePage(currentUrl);
 
               if (!found) {
                 status.textContent = 'Page ' + entry.number + ' did not load. Retrying once…';
-                found = await checkImagePage(entry.url);
+                found = await checkImagePage(currentUrl);
+              }
+
+              // A missing final page may mean this chapter has ended. Try the same continuous
+              // page number in the next chapter (ch1_p13 -> ch2_p13) before stopping.
+              if (!found && activeChapter !== null) {
+                const nextChapter = activeChapter + 1;
+                const nextChapterUrl = buildUrlForChapter(info, entry.number, nextChapter);
+                status.textContent = 'Page ' + entry.number + ' may be the end of chapter ' + activeChapter + '. Checking chapter ' + nextChapter + '…';
+                let nextChapterFound = await checkImagePage(nextChapterUrl);
+                if (!nextChapterFound) {
+                  status.textContent = 'Chapter ' + nextChapter + ' page ' + entry.number + ' did not load. Retrying once…';
+                  nextChapterFound = await checkImagePage(nextChapterUrl);
+                }
+                if (nextChapterFound) {
+                  activeChapter = nextChapter;
+                  currentUrl = nextChapterUrl;
+                  found = true;
+                  status.textContent = 'Switched automatically to chapter ' + activeChapter + ' at page ' + entry.number + '.';
+                }
               }
 
               if (!found) {
@@ -429,17 +471,17 @@
                 break;
               }
 
-              generatedLinks.push(entry.url);
+              generatedLinks.push(currentUrl);
               renderPreview();
-              status.textContent = 'Verified through page ' + entry.number + '. ' + generatedLinks.length + ' valid link(s) added…';
+              status.textContent = 'Verified through page ' + entry.number + (activeChapter !== null ? ' (chapter ' + activeChapter + ')' : '') + '. ' + generatedLinks.length + ' valid link(s) added…';
             }
 
             if (failedNumber !== null) break;
           }
           if (failedNumber !== null) {
             status.className = 'check-status error';
-            status.textContent = 'Stopped at page ' + failedNumber + ': it failed both checks. ' + generatedLinks.length + ' verified link(s) were generated. Fix the source or starting number to continue.';
-            showToast('Stopped at page ' + failedNumber + ' after 2 failed checks.', true);
+            status.textContent = 'Stopped at page ' + failedNumber + ': it was not found after retry, and the next chapter page was also unavailable. ' + generatedLinks.length + ' verified link(s) were generated.';
+            showToast('Stopped at page ' + failedNumber + ' after checking the next chapter.', true);
           } else {
             status.className = 'check-status success';
             status.textContent = 'Complete: all ' + generatedLinks.length + ' page(s) loaded successfully.';
@@ -822,7 +864,7 @@
         baseUrl.value = ''; endNumber.value = ''; startNumber.value = ''; $('detectedText').textContent = '';
         generatedLinks = [];
         $('verificationStatus').className = 'check-status';
-        $('verificationStatus').textContent = 'Up to 8 pages are checked together for speed. Each failed page is retried once; if the retry also fails, generation stops at that page.';
+        $('verificationStatus').textContent = 'Up to 8 pages are checked together. For URLs containing ch1_p1-style numbering, the app automatically moves to the next chapter when the current chapter ends, keeping page numbers continuous.';
         renderPreview(); baseUrl.focus();
       });
       subjectSelect.addEventListener('change', updateChapterOptions);
