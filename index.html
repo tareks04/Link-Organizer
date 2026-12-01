@@ -496,6 +496,13 @@
           renderPreview();
         }
       }
+      function getChapterFromLink(link) {
+        try {
+          const url = new URL(link);
+          const match = (url.pathname + url.search).match(/(?:^|\\/)ch(\\d+)(?=[_./?&-]|$)/i);
+          return match ? Number(match[1]) : null;
+        } catch { return null; }
+      }
       function openSaveModal() {
         if (!generatedLinks.length) return;
         subjectSelect.value = '';
@@ -503,6 +510,10 @@
         chapterSelect.disabled = true;
         confirmSave.disabled = true;
         $('modalWarning').textContent = '';
+        const firstLinkChapter = getChapterFromLink(generatedLinks[0]);
+        $('modalDescription').textContent = firstLinkChapter !== null
+          ? 'Select the subject. Chapter numbers will be assigned automatically from each link, including chapter changes.'
+          : 'Select the subject and chapter where these links should be saved.';
         saveModal.classList.add('open');
         subjectSelect.focus();
       }
@@ -517,25 +528,76 @@
           for (let n = 1; n <= subjects[subject]; n++) {
             const option = document.createElement('option'); option.value = String(n); option.textContent = `Chapter ${n}`; chapterSelect.append(option);
           }
-          chapterSelect.disabled = false;
+          const detectedChapter = getChapterFromLink(generatedLinks[0] || '');
+          if (detectedChapter !== null && detectedChapter >= 1 && detectedChapter <= subjects[subject]) {
+            chapterSelect.value = String(detectedChapter);
+            chapterSelect.disabled = true;
+          } else {
+            chapterSelect.disabled = false;
+          }
         } else chapterSelect.disabled = true;
-        confirmSave.disabled = true;
+        confirmSave.disabled = !subject;
       }
       function saveGenerated() {
         const subject = subjectSelect.value;
-        const chapter = Number(chapterSelect.value);
-        if (!subject || !Number.isInteger(chapter) || chapter < 1 || chapter > subjects[subject]) return;
-        let group = groups.find(g => g.subject === subject && g.chapter === chapter);
-        if (!group) {
-          group = { subject, chapter, links: [], createdAt: new Date().toISOString() };
-          groups.push(group);
+        const fallbackChapter = Number(chapterSelect.value);
+        if (!subject || !subjects[subject]) return;
+
+        const assignments = new Map();
+        for (const link of generatedLinks) {
+          const linkedChapter = getChapterFromLink(link);
+          const chapter = linkedChapter !== null ? linkedChapter : fallbackChapter;
+          if (!Number.isInteger(chapter) || chapter < 1 || chapter > subjects[subject]) {
+            $('modalWarning').textContent = 'A link contains Chapter ' + chapter + ', which is outside the configured chapter range for ' + subject + '. Nothing was saved.';
+            return;
+          }
+          if (!assignments.has(chapter)) assignments.set(chapter, []);
+          assignments.get(chapter).push(link);
         }
-        const existing = new Set(group.links);
+        if (!assignments.size) return;
+
+        // Keep a rollback copy so a storage failure cannot leave half-saved groups in memory.
+        const previousGroups = JSON.parse(JSON.stringify(groups));
         let added = 0;
-        generatedLinks.forEach(link => { if (!existing.has(link)) { group.links.push(link); existing.add(link); added++; } });
-        if (!persist()) return;
-        closeSaveModal(); renderSaved();
-        showToast(added ? `${added} links saved to ${subject} · Chapter ${chapter}.` : 'These links are already saved in that chapter.');
+        let moved = 0;
+        assignments.forEach((links, chapter) => {
+          // Remove these exact URLs from any wrong chapter group for the same subject.
+          links.forEach(link => {
+            groups.forEach(group => {
+              if (group.subject === subject && group.chapter !== chapter) {
+                const before = group.links.length;
+                group.links = group.links.filter(savedLink => savedLink !== link);
+                if (group.links.length < before) moved++;
+              }
+            });
+          });
+
+          let group = groups.find(g => g.subject === subject && g.chapter === chapter);
+          if (!group) {
+            group = { subject, chapter, links: [], createdAt: new Date().toISOString() };
+            groups.push(group);
+          }
+          const existing = new Set(group.links);
+          links.forEach(link => {
+            if (!existing.has(link)) {
+              group.links.push(link);
+              existing.add(link);
+              added++;
+            }
+          });
+        });
+
+        groups = groups.filter(group => group.links.length > 0);
+        if (!persist()) {
+          groups = previousGroups;
+          return;
+        }
+        closeSaveModal();
+        renderSaved();
+        const chapterSummary = [...assignments.keys()].sort((a,b) => a-b).map(ch => 'Ch ' + ch).join(', ');
+        showToast(added || moved
+          ? added + ' new link(s) saved across ' + chapterSummary + (moved ? '; corrected ' + moved + ' misplaced link(s).' : '.')
+          : 'These links are already saved in their matching chapters.');
       }
       function renderSaved() {
         const list = $('savedList');
