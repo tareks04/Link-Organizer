@@ -334,12 +334,19 @@
         const pageUrl = new URL(buildUrl(info, pageNumber));
         if (!Number.isInteger(info.chapterNumber) || !Number.isInteger(chapterNumber)) return pageUrl.href;
         const combined = pageUrl.pathname + pageUrl.search;
-        const replaced = combined.replace(/(ch)(\d+)/i, (match, prefix) =>
-          prefix + String(chapterNumber).padStart(info.chapterPadding, '0')
-        );
+        const chapterMatch = combined.match(/(ch)(\d+)/i);
+        if (!chapterMatch) return pageUrl.href;
+        const oldChapter = chapterMatch[2];
+        const newChapter = String(chapterNumber).padStart(info.chapterPadding, '0');
+        const chapterNumberIndex = chapterMatch.index + chapterMatch[1].length;
+        const replaced = combined.slice(0, chapterNumberIndex) + newChapter +
+          combined.slice(chapterNumberIndex + oldChapter.length);
         const pathLength = pageUrl.pathname.length;
-        pageUrl.pathname = replaced.slice(0, pathLength) || '/';
-        pageUrl.search = replaced.slice(pathLength);
+        const newPathLength = chapterNumberIndex < pathLength
+          ? pathLength + newChapter.length - oldChapter.length
+          : pathLength;
+        pageUrl.pathname = replaced.slice(0, newPathLength) || '/';
+        pageUrl.search = replaced.slice(newPathLength);
         return pageUrl.href;
       }
       function updateDetected() {
