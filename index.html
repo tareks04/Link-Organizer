@@ -175,7 +175,7 @@
           <button class="btn quiet" id="resetBtn" type="button">Reset</button>
         </div>
         <div class="check-status" id="verificationStatus" role="status" aria-live="polite">
-          Each numbered URL is checked as an image before it is added. If a page fails to load, it is retried once; two failed checks for the same page stop generation.
+          Up to 8 pages are checked together for speed. Each failed page is retried once; if the retry also fails, generation stops at that page.
         </div>
 
         <div class="preview">
@@ -244,6 +244,7 @@
     (() => {
       'use strict';
       const STORAGE_KEY = 'linkOrganizerSavedGroups_v1';
+      const VERIFY_BATCH_SIZE = 8;
       const subjects = {
         'PHYSICS 1ST': 11,
         'PHYSICS 2ND': 11,
@@ -371,7 +372,7 @@
               image.onerror = null;
               resolve(found);
             };
-            timer = setTimeout(() => finish(false), 10000);
+            timer = setTimeout(() => finish(false), 6000);
             image.onload = () => finish(image.naturalWidth > 0 && image.naturalHeight > 0);
             image.onerror = () => finish(false);
             image.src = url;
@@ -398,32 +399,43 @@
         renderPreview();
         const status = $('verificationStatus');
         status.className = 'check-status active';
-        status.textContent = 'Starting page checks…';
+        status.textContent = 'Starting parallel page checks…';
         setGenerationBusy(true);
 
         let failedNumber = null;
         try {
-          for (let n = start; n <= end; n++) {
-            const url = buildUrl(info, n);
-            const current = n - start + 1;
-            status.textContent = 'Checking page ' + n + ' (' + current + ' of ' + total + ')…';
-
-            let found = await checkImagePage(url);
-            if (!found) {
-              status.textContent = 'Page ' + n + ' did not load. Retrying once…';
-              found = await checkImagePage(url);
+          for (let batchStart = start; batchStart <= end; batchStart += VERIFY_BATCH_SIZE) {
+            const batchEnd = Math.min(batchStart + VERIFY_BATCH_SIZE - 1, end);
+            const batch = [];
+            for (let n = batchStart; n <= batchEnd; n++) {
+              batch.push({ number: n, url: buildUrl(info, n) });
             }
 
-            if (!found) {
-              failedNumber = n;
-              break;
+            status.textContent = 'Checking pages ' + batchStart + '–' + batchEnd + ' of ' + end + ' together…';
+            const firstPass = await Promise.all(batch.map(entry => checkImagePage(entry.url)));
+
+            // Results are committed in numeric order even though checks run in parallel.
+            for (let i = 0; i < batch.length; i++) {
+              const entry = batch[i];
+              let found = firstPass[i];
+
+              if (!found) {
+                status.textContent = 'Page ' + entry.number + ' did not load. Retrying once…';
+                found = await checkImagePage(entry.url);
+              }
+
+              if (!found) {
+                failedNumber = entry.number;
+                break;
+              }
+
+              generatedLinks.push(entry.url);
+              renderPreview();
+              status.textContent = 'Verified through page ' + entry.number + '. ' + generatedLinks.length + ' valid link(s) added…';
             }
 
-            generatedLinks.push(url);
-            renderPreview();
-            status.textContent = 'Verified page ' + n + '. ' + generatedLinks.length + ' valid link(s) added; checking the next page…';
+            if (failedNumber !== null) break;
           }
-
           if (failedNumber !== null) {
             status.className = 'check-status error';
             status.textContent = 'Stopped at page ' + failedNumber + ': it failed both checks. ' + generatedLinks.length + ' verified link(s) were generated. Fix the source or starting number to continue.';
@@ -810,7 +822,7 @@
         baseUrl.value = ''; endNumber.value = ''; startNumber.value = ''; $('detectedText').textContent = '';
         generatedLinks = [];
         $('verificationStatus').className = 'check-status';
-        $('verificationStatus').textContent = 'Each numbered URL is checked as an image before it is added. If a page fails to load, it is retried once; two failed checks for the same page stop generation.';
+        $('verificationStatus').textContent = 'Up to 8 pages are checked together for speed. Each failed page is retried once; if the retry also fails, generation stops at that page.';
         renderPreview(); baseUrl.focus();
       });
       subjectSelect.addEventListener('change', updateChapterOptions);
