@@ -203,6 +203,15 @@
           <div class="stat"><strong id="savedTotal">0</strong><span>Total links</span></div>
         </div>
         <button class="btn secondary" id="downloadAllBtn" type="button" style="width:100%;margin:0 0 4px" disabled>Download all pages (PDF)</button>
+        <div class="field" style="margin:14px 0 8px">
+          <label for="bookSubjectSelect">Download one book (chapter-wise)</label>
+          <select id="bookSubjectSelect" disabled>
+            <option value="">No saved books yet</option>
+          </select>
+          <p class="hint">Uses only links already saved for the selected subject. Each chapter becomes a separate PDF inside one ZIP.</p>
+        </div>
+        <button class="btn primary" id="downloadBookZipBtn" type="button" style="width:100%" disabled>Download book as ZIP</button>
+        <div class="global-download-status" id="bookZipStatus" role="status" aria-live="polite"></div>
         <div class="global-download-status" id="globalDownloadStatus" role="status" aria-live="polite"></div>
         <div class="saved-list" id="savedList">
           <div class="side-empty">No saved links yet. Generate a set and save it to a chapter.</div>
@@ -650,8 +659,35 @@
           ? added + ' new link(s) saved across ' + chapterSummary + (moved ? '; corrected ' + moved + ' misplaced link(s).' : '.')
           : 'These links are already saved in their matching chapters.');
       }
+      function updateBookSubjectOptions() {
+        const select = $('bookSubjectSelect');
+        const previous = select.value;
+        const savedSubjects = [...new Set(
+          groups.filter(group => Array.isArray(group.links) && group.links.length > 0)
+            .map(group => group.subject)
+        )].sort((a,b) => a.localeCompare(b));
+
+        select.replaceChildren();
+        const placeholder = document.createElement('option');
+        placeholder.value = '';
+        placeholder.textContent = savedSubjects.length ? 'Select a saved book' : 'No saved books yet';
+        select.append(placeholder);
+
+        savedSubjects.forEach(subject => {
+          const option = document.createElement('option');
+          option.value = subject;
+          option.textContent = subject;
+          select.append(option);
+        });
+
+        if (savedSubjects.includes(previous)) select.value = previous;
+        select.disabled = downloadInProgress || savedSubjects.length === 0;
+        $('downloadBookZipBtn').disabled = downloadInProgress || !select.value;
+      }
+
       function renderSaved() {
         const list = $('savedList');
+        updateBookSubjectOptions();
         $('savedGroups').textContent = groups.length;
         $('savedTotal').textContent = groups.reduce((sum, g) => sum + g.links.length, 0);
         $('exportBtn').disabled = groups.length === 0;
@@ -728,6 +764,8 @@
       function setDownloadButtonsDisabled(disabled) {
         document.querySelectorAll('.download-pdf-btn').forEach(button => { button.disabled = disabled; });
         $('downloadAllBtn').disabled = disabled || groups.length === 0;
+        $('bookSubjectSelect').disabled = disabled || !groups.some(group => group.links && group.links.length);
+        $('downloadBookZipBtn').disabled = disabled || !$('bookSubjectSelect').value;
       }
       function readJpegInfo(bytes) {
         if (!(bytes instanceof Uint8Array) || bytes.length < 4 || bytes[0] !== 0xFF || bytes[1] !== 0xD8) {
@@ -934,6 +972,177 @@
         const filename = `${safeFileName(group.subject)}-chapter-${group.chapter}.pdf`;
         downloadPagesAsPdf(entries, filename, statusElement);
       }
+      function zipCrc32(bytes) {
+        if (!zipCrc32.table) {
+          zipCrc32.table = new Uint32Array(256);
+          for (let n = 0; n < 256; n++) {
+            let value = n;
+            for (let bit = 0; bit < 8; bit++) value = (value & 1) ? (0xEDB88320 ^ (value >>> 1)) : (value >>> 1);
+            zipCrc32.table[n] = value >>> 0;
+          }
+        }
+        let crc = 0xFFFFFFFF;
+        for (let i = 0; i < bytes.length; i++) crc = zipCrc32.table[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+        return (crc ^ 0xFFFFFFFF) >>> 0;
+      }
+
+      // Standard ZIP archive using uncompressed entries. The PDFs already contain JPEG data.
+      function createZipBlob(files) {
+        if (files.length > 65535) throw new Error('Too many chapter PDFs for one ZIP archive.');
+        const encoder = new TextEncoder();
+        const localParts = [];
+        const centralParts = [];
+        let localOffset = 0;
+        const now = new Date();
+        const dosTime = ((now.getHours() & 31) << 11) | ((now.getMinutes() & 63) << 5) | (Math.floor(now.getSeconds() / 2) & 31);
+        const dosDate = (((Math.max(1980, now.getFullYear()) - 1980) & 127) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+
+        files.forEach(file => {
+          const nameBytes = encoder.encode(file.name);
+          const data = file.data instanceof Uint8Array ? file.data : new Uint8Array(file.data);
+          if (data.length > 0xFFFFFFFF || localOffset > 0xFFFFFFFF) throw new Error('ZIP32 size limit exceeded.');
+          const crc = zipCrc32(data);
+
+          const localHeader = new Uint8Array(30 + nameBytes.length);
+          const localView = new DataView(localHeader.buffer);
+          localView.setUint32(0, 0x04034B50, true);
+          localView.setUint16(4, 20, true);
+          localView.setUint16(6, 0x0800, true);
+          localView.setUint16(8, 0, true);
+          localView.setUint16(10, dosTime, true);
+          localView.setUint16(12, dosDate, true);
+          localView.setUint32(14, crc, true);
+          localView.setUint32(18, data.length, true);
+          localView.setUint32(22, data.length, true);
+          localView.setUint16(26, nameBytes.length, true);
+          localView.setUint16(28, 0, true);
+          localHeader.set(nameBytes, 30);
+          localParts.push(localHeader, data);
+
+          const centralHeader = new Uint8Array(46 + nameBytes.length);
+          const centralView = new DataView(centralHeader.buffer);
+          centralView.setUint32(0, 0x02014B50, true);
+          centralView.setUint16(4, 20, true);
+          centralView.setUint16(6, 20, true);
+          centralView.setUint16(8, 0x0800, true);
+          centralView.setUint16(10, 0, true);
+          centralView.setUint16(12, dosTime, true);
+          centralView.setUint16(14, dosDate, true);
+          centralView.setUint32(16, crc, true);
+          centralView.setUint32(20, data.length, true);
+          centralView.setUint32(24, data.length, true);
+          centralView.setUint16(28, nameBytes.length, true);
+          centralView.setUint16(30, 0, true);
+          centralView.setUint16(32, 0, true);
+          centralView.setUint16(34, 0, true);
+          centralView.setUint16(36, 0, true);
+          centralView.setUint32(38, 0, true);
+          centralView.setUint32(42, localOffset, true);
+          centralHeader.set(nameBytes, 46);
+          centralParts.push(centralHeader);
+
+          localOffset += localHeader.length + data.length;
+        });
+
+        const centralSize = centralParts.reduce((sum, part) => sum + part.length, 0);
+        if (localOffset > 0xFFFFFFFF || centralSize > 0xFFFFFFFF) throw new Error('ZIP32 size limit exceeded.');
+        const end = new Uint8Array(22);
+        const endView = new DataView(end.buffer);
+        endView.setUint32(0, 0x06054B50, true);
+        endView.setUint16(4, 0, true);
+        endView.setUint16(6, 0, true);
+        endView.setUint16(8, files.length, true);
+        endView.setUint16(10, files.length, true);
+        endView.setUint32(12, centralSize, true);
+        endView.setUint32(16, localOffset, true);
+        endView.setUint16(20, 0, true);
+
+        return new Blob([...localParts, ...centralParts, end], { type: 'application/zip' });
+      }
+
+      async function downloadBookZip() {
+        if (downloadInProgress) return;
+        const subject = $('bookSubjectSelect').value;
+        const selectedGroups = groups
+          .filter(group => group.subject === subject && Array.isArray(group.links) && group.links.length > 0)
+          .sort((a,b) => a.chapter - b.chapter);
+
+        if (!subject || !selectedGroups.length) {
+          showToast('Choose a book with saved chapter links first.', true);
+          return;
+        }
+
+        // Snapshot the saved groups. We use these saved URLs directly and do not call
+        // checkImagePage() or run link-verification/retry checks during ZIP creation.
+        const bookGroups = selectedGroups.map(group => ({
+          subject: group.subject,
+          chapter: group.chapter,
+          links: [...group.links]
+        }));
+        const status = $('bookZipStatus');
+        downloadInProgress = true;
+        setDownloadButtonsDisabled(true);
+        status.textContent = 'Preparing ' + subject + ' from ' + bookGroups.length + ' saved chapter(s)…';
+
+        try {
+          const pdfFiles = [];
+          const totalPages = bookGroups.reduce((sum, group) => sum + group.links.length, 0);
+          let completedPages = 0;
+
+          for (let groupIndex = 0; groupIndex < bookGroups.length; groupIndex++) {
+            const group = bookGroups[groupIndex];
+            const images = [];
+            status.textContent = 'Building Chapter ' + group.chapter + ' (' + (groupIndex + 1) + ' of ' + bookGroups.length + ')…';
+
+            // Download each saved image only to embed its bytes into the chapter PDF.
+            // This is not a second page-existence check and does not retry failed links.
+            const batchSize = 4;
+            for (let start = 0; start < group.links.length; start += batchSize) {
+              const batch = group.links.slice(start, start + batchSize);
+              const results = await Promise.allSettled(batch.map(async url => {
+                const response = await fetch(url, { mode: 'cors', credentials: 'omit' });
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                const bytes = new Uint8Array(await response.arrayBuffer());
+                const info = readJpegInfo(bytes);
+                return { bytes, info, url };
+              }));
+
+              const failedIndex = results.findIndex(result => result.status === 'rejected');
+              if (failedIndex !== -1) {
+                const reason = results[failedIndex].reason;
+                throw new Error('Chapter ' + group.chapter + ': could not download saved page ' +
+                  (start + failedIndex + 1) + ' (' + batch[failedIndex] + '). ' +
+                  (reason && reason.message ? reason.message : 'Unknown download error.'));
+              }
+
+              results.forEach(result => images.push(result.value));
+              completedPages += batch.length;
+              status.textContent = 'Downloaded saved page data: ' + completedPages + ' of ' + totalPages +
+                ' · Preparing Chapter ' + group.chapter + ' PDF…';
+            }
+
+            const pdfBlob = createPdfBlob(images);
+            const pdfBytes = new Uint8Array(await pdfBlob.arrayBuffer());
+            const chapterName = 'Chapter-' + String(group.chapter).padStart(2, '0') + '.pdf';
+            pdfFiles.push({ name: safeFileName(subject) + '/' + chapterName, data: pdfBytes });
+            status.textContent = 'Chapter ' + group.chapter + ' PDF ready (' + pdfFiles.length + ' of ' + bookGroups.length + ').';
+          }
+
+          const zipBlob = createZipBlob(pdfFiles);
+          triggerFileDownload(zipBlob, safeFileName(subject) + '-chapter-wise-book.zip');
+          status.textContent = 'Done: ' + pdfFiles.length + ' separate chapter PDFs packed into one ZIP.';
+          showToast('Downloaded ' + subject + ' as a chapter-wise ZIP.');
+        } catch (error) {
+          const message = error && error.message ? error.message : 'Unknown ZIP creation error.';
+          status.textContent = 'ZIP creation failed: ' + message;
+          showToast('Could not create the chapter-wise ZIP.', true);
+        } finally {
+          downloadInProgress = false;
+          setDownloadButtonsDisabled(false);
+          renderSaved();
+        }
+      }
+
       function downloadAllPdf() {
         const orderedGroups = [...groups].sort((a, b) => a.subject.localeCompare(b.subject) || a.chapter - b.chapter);
         const entries = orderedGroups.flatMap(group => group.links.map(url => ({ url, subject: group.subject, chapter: group.chapter })));
@@ -997,6 +1206,10 @@
       document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeSaveModal(); });
       $('exportBtn').addEventListener('click', exportJson);
       $('downloadAllBtn').addEventListener('click', downloadAllPdf);
+      $('bookSubjectSelect').addEventListener('change', () => {
+        $('downloadBookZipBtn').disabled = downloadInProgress || !$('bookSubjectSelect').value;
+      });
+      $('downloadBookZipBtn').addEventListener('click', downloadBookZip);
       $('importBtn').addEventListener('click', () => $('importFile').click());
       $('importFile').addEventListener('change', event => importJson(event.target.files[0]));
       renderPreview(); renderSaved();
