@@ -456,7 +456,6 @@
 
         let failedNumber = null;
         let bookCompleted = false;
-        let pageLimitReached = false;
         let activeChapter = Number.isInteger(info.chapterNumber) ? info.chapterNumber : null;
         try {
           for (let batchStart = start; batchStart <= end; batchStart += VERIFY_BATCH_SIZE) {
@@ -520,7 +519,7 @@
               status.textContent = 'Verified through page ' + entry.number + (activeChapter !== null ? ' (chapter ' + activeChapter + ')' : '') + '. ' + generatedLinks.length + ' valid link(s) added…';
             }
 
-            if (failedNumber !== null) break;
+            if (failedNumber !== null || bookCompleted) break;
           }
           if (failedNumber !== null) {
             status.className = 'check-status error';
@@ -530,9 +529,9 @@
             status.className = 'check-status success';
             status.textContent = 'Whole book scan complete: reached the end of Chapter ' + targetChapter + '. Generated ' + generatedLinks.length + ' verified page(s), ready to save by chapter.';
             showToast('Whole book generated through Chapter ' + targetChapter + '.');
-          } else if (bookMode && activeChapter < targetChapter) {
+          } else if (bookMode) {
             status.className = 'check-status error';
-            status.textContent = 'The 1,000-page safety limit was reached before Chapter ' + targetChapter + '. Save these links and continue from the next page.';
+            status.textContent = 'The 1,000-page safety limit was reached before the end of Chapter ' + targetChapter + '. Save these links and continue from the next page.';
             showToast('Stopped at the 1,000-page safety limit.', true);
           } else {
             status.className = 'check-status success';
