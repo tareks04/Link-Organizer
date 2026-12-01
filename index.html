@@ -321,8 +321,13 @@
         const replaced = combined.slice(0, info.index) + value + combined.slice(info.index + info.token.length);
         const copy = new URL(info.url.href);
         const pathLength = info.url.pathname.length;
-        copy.pathname = replaced.slice(0, pathLength) || '/';
-        copy.search = replaced.slice(pathLength);
+        // If the page number is inside the pathname, its digit-count change also
+        // changes the pathname boundary. Keep the .jpg extension in the path.
+        const newPathLength = info.index < pathLength
+          ? pathLength + value.length - info.token.length
+          : pathLength;
+        copy.pathname = replaced.slice(0, newPathLength) || '/';
+        copy.search = replaced.slice(newPathLength);
         return copy.href;
       }
       function buildUrlForChapter(info, pageNumber, chapterNumber) {
