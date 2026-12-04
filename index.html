@@ -102,12 +102,23 @@
       scrollbar-width: thin;
       scrollbar-color: rgba(115,167,255,.45) rgba(7,15,27,.25);
     }
-    .saved-book { background: rgba(12,23,40,.86); border: 1px solid rgba(115,167,255,.22); border-radius: 14px; padding: 12px; }
-    .saved-book-groups { display: grid; gap: 9px; margin-top: 11px; padding-left: 10px; border-left: 2px solid rgba(115,167,255,.22); }
-    .saved-title-group { background: #101f33; border: 1px solid var(--line); border-radius: 11px; padding: 10px; }
+    .saved-book { background: rgba(12,23,40,.86); border: 1px solid rgba(115,167,255,.22); border-radius: 14px; overflow: hidden; }
+    .saved-book > summary, .saved-chapter > summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px; cursor: pointer; list-style: none; user-select: none; }
+    .saved-book > summary::-webkit-details-marker, .saved-chapter > summary::-webkit-details-marker { display: none; }
+    .saved-book > summary::after, .saved-chapter > summary::after { content: '+'; flex: 0 0 auto; color: #a9caff; font-size: 17px; font-weight: 800; line-height: 1; }
+    .saved-book[open] > summary::after, .saved-chapter[open] > summary::after { content: '−'; }
+    .saved-book > summary:hover, .saved-chapter > summary:hover { background: rgba(115,167,255,.06); }
+    .saved-book-content { padding: 0 10px 10px; }
+    .saved-chapters { display: grid; gap: 7px; padding-left: 9px; border-left: 2px solid rgba(115,167,255,.22); }
+    .saved-chapter { background: rgba(7,15,27,.38); border: 1px solid rgba(148,163,184,.16); border-radius: 10px; overflow: hidden; }
+    .saved-chapter > summary { padding: 10px; }
+    .saved-chapter-content { display: grid; gap: 8px; padding: 0 9px 9px; }
+    .saved-title-group { background: #101f33; border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
     .saved-book-heading { font-size: 13px; font-weight: 800; }
-    .saved-group-title { font-size: 12px; font-weight: 800; color: #e8eef8; }
+    .saved-group-title { font-size: 12px; font-weight: 800; color: #e8eef8; overflow-wrap: anywhere; }
     .saved-type { display: inline-block; margin-left: 7px; padding: 2px 6px; border-radius: 6px; color: #a9caff; background: rgba(115,167,255,.10); font-size: 9px; font-weight: 800; letter-spacing: .4px; vertical-align: 1px; }
+    .saved-dropdown-meta { display: block; color: var(--muted); font-size: 10px; font-weight: 500; margin-top: 3px; }
+    .saved-chapter > summary .saved-dropdown-meta { text-align: right; margin: 0; }
     .choice-list { display: grid; gap: 8px; max-height: min(50vh, 420px); overflow-y: auto; padding: 2px 3px 2px 0; }
     .book-choice { display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px; border-radius: 11px; border: 1px solid var(--line); background: #0c1728; cursor: pointer; }
     .book-choice input { width: 17px; height: 17px; flex: 0 0 17px; margin: 1px 0 0; accent-color: #82b5ff; }
@@ -802,67 +813,87 @@
         list.replaceChildren();
         bookNames.sort((a,b) => a.localeCompare(b)).forEach(subject => {
           const bookGroups = groups.filter(g => g.subject === subject);
-          const book = document.createElement('section'); book.className = 'saved-book';
-          const head = document.createElement('div'); head.className = 'saved-top';
-          const titleBox = document.createElement('div');
-          const name = document.createElement('div'); name.className = 'saved-book-heading'; name.textContent = subject;
+          const book = document.createElement('details'); book.className = 'saved-book';
+          const bookSummary = document.createElement('summary');
+          const bookHeading = document.createElement('div');
+          const name = document.createElement('span'); name.className = 'saved-book-heading'; name.textContent = subject;
           const type = document.createElement('span'); type.className = 'saved-type'; type.textContent = subjects[subject] ? subjects[subject].type : 'Book';
           name.append(type);
-          const meta = document.createElement('div'); meta.className = 'saved-meta';
-          const distinctTitles = [...new Set(bookGroups.map(g => g.title || ('Chapter ' + g.chapter)))];
-          meta.textContent = distinctTitles.length + ' titled collection(s) · ' + bookGroups.reduce((sum,g) => sum + g.links.length,0) + ' links';
-          titleBox.append(name,meta);
-          const count = document.createElement('span'); count.className = 'saved-count'; count.textContent = bookGroups.length + ' chapter group(s)';
-          head.append(titleBox,count);
-          const collections = document.createElement('div'); collections.className = 'saved-book-groups';
-          if (!distinctTitles.length) {
-            const empty = document.createElement('div'); empty.className = 'side-empty';
-            empty.textContent = 'No titled link collections yet. Generate links and save them here with a title.';
-            collections.append(empty);
-          }
+          const meta = document.createElement('span'); meta.className = 'saved-dropdown-meta';
+          const totalBookLinks = bookGroups.reduce((sum,g) => sum + g.links.length,0);
+          const savedChapterCount = new Set(bookGroups.map(g => g.chapter)).size;
+          const distinctTitleCount = new Set(bookGroups.map(g => g.title || ('Chapter ' + g.chapter))).size;
+          meta.textContent = savedChapterCount + ' saved chapter(s) · ' + distinctTitleCount + ' titled collection(s) · ' + totalBookLinks + ' links';
+          bookHeading.append(name,meta);
+          bookSummary.append(bookHeading);
+          book.append(bookSummary);
 
-          distinctTitles.sort((a,b) => a.localeCompare(b)).forEach(collectionName => {
-            const titleGroups = bookGroups.filter(g => (g.title || ('Chapter ' + g.chapter)) === collectionName).sort((a,b) => a.chapter - b.chapter);
-            const collection = document.createElement('section'); collection.className = 'saved-title-group';
-            const collectionHead = document.createElement('div'); collectionHead.className = 'saved-top';
-            const collectionNameEl = document.createElement('div'); collectionNameEl.className = 'saved-group-title'; collectionNameEl.textContent = collectionName;
-            const linkTotal = titleGroups.reduce((sum,g) => sum + g.links.length,0);
-            const collectionCount = document.createElement('span'); collectionCount.className = 'saved-count'; collectionCount.textContent = linkTotal + ' links';
-            collectionHead.append(collectionNameEl,collectionCount);
-            const rename = document.createElement('button'); rename.className = 'mini'; rename.type = 'button'; rename.textContent = 'Rename title';
-            rename.addEventListener('click', () => renameCollection(subject, collectionName));
-            collection.append(collectionHead,rename);
+          const bookContent = document.createElement('div'); bookContent.className = 'saved-book-content';
+          const chapters = new Set();
+          const configuredChapterCount = subjects[subject] && Number.isInteger(subjects[subject].chapters) ? subjects[subject].chapters : 0;
+          for (let chapterNumber = 1; chapterNumber <= configuredChapterCount; chapterNumber++) chapters.add(chapterNumber);
+          bookGroups.forEach(group => { if (Number.isInteger(group.chapter) && group.chapter > 0) chapters.add(group.chapter); });
+          const chapterList = document.createElement('div'); chapterList.className = 'saved-chapters';
 
-            titleGroups.forEach(group => {
-              const item = document.createElement('div'); item.className = 'saved-item'; item.style.marginTop = '8px';
-              const top = document.createElement('div'); top.className = 'saved-top';
-              const text = document.createElement('div');
-              const chapter = document.createElement('div'); chapter.className = 'saved-name'; chapter.textContent = 'Chapter ' + group.chapter;
-              const meta = document.createElement('div'); meta.className = 'saved-meta'; meta.textContent = group.links.length + ' saved links';
-              text.append(chapter,meta);
-              const count = document.createElement('span'); count.className = 'saved-count'; count.textContent = group.links.length + ' links';
-              top.append(text,count);
-              const controls = document.createElement('div'); controls.className = 'saved-controls';
-              const copy = document.createElement('button'); copy.className = 'mini'; copy.type = 'button'; copy.textContent = 'Copy links';
-              copy.addEventListener('click', () => copyText(group.links.join('\n')));
-              const view = document.createElement('button'); view.className = 'mini'; view.type = 'button'; view.textContent = 'Show links';
-              view.setAttribute('aria-expanded','false');
-              const linkPanel = document.createElement('div'); linkPanel.className = 'saved-link-panel';
-              linkPanel.setAttribute('aria-label', subject + ', ' + collectionName + ', Chapter ' + group.chapter);
-              view.addEventListener('click', () => showGroup(group,linkPanel,view));
-              const del = document.createElement('button'); del.className = 'mini delete'; del.type = 'button'; del.textContent = 'Delete chapter';
-              del.addEventListener('click', () => deleteGroup(group));
-              const download = document.createElement('button'); download.className = 'mini download-pdf-btn'; download.type = 'button'; download.textContent = 'Download PDF';
-              download.disabled = downloadInProgress;
-              const status = document.createElement('div'); status.className = 'download-status'; status.setAttribute('role','status'); status.setAttribute('aria-live','polite');
-              download.addEventListener('click', () => downloadGroupPdf(group,status));
-              controls.append(copy,view,del,download);
-              item.append(top,controls,status,linkPanel);
-              collection.append(item);
+          [...chapters].sort((a,b) => a-b).forEach(chapterNumber => {
+            const chapterGroups = bookGroups.filter(g => g.chapter === chapterNumber);
+            const chapterDetails = document.createElement('details'); chapterDetails.className = 'saved-chapter';
+            const chapterSummary = document.createElement('summary');
+            const chapterHeading = document.createElement('span'); chapterHeading.className = 'saved-book-heading';
+            chapterHeading.textContent = 'Chapter ' + chapterNumber;
+            const chapterMeta = document.createElement('span'); chapterMeta.className = 'saved-dropdown-meta';
+            const chapterLinks = chapterGroups.reduce((sum,g) => sum + g.links.length,0);
+            const chapterTitles = new Set(chapterGroups.map(g => g.title || ('Chapter ' + g.chapter))).size;
+            chapterMeta.textContent = chapterGroups.length
+              ? chapterTitles + ' title(s) · ' + chapterLinks + ' links'
+              : 'No saved collections';
+            chapterSummary.append(chapterHeading,chapterMeta);
+            chapterDetails.append(chapterSummary);
+
+            const chapterContent = document.createElement('div'); chapterContent.className = 'saved-chapter-content';
+            const titleNames = [...new Set(chapterGroups.map(g => g.title || ('Chapter ' + g.chapter)))].sort((a,b) => a.localeCompare(b));
+            if (!titleNames.length) {
+              const empty = document.createElement('div'); empty.className = 'side-empty';
+              empty.textContent = 'No saved link collections in this chapter yet.';
+              chapterContent.append(empty);
+            }
+
+            titleNames.forEach(collectionName => {
+              const titleGroups = chapterGroups.filter(g => (g.title || ('Chapter ' + g.chapter)) === collectionName);
+              titleGroups.forEach(group => {
+                const collection = document.createElement('section'); collection.className = 'saved-title-group';
+                const collectionHead = document.createElement('div'); collectionHead.className = 'saved-top';
+                const collectionNameEl = document.createElement('div'); collectionNameEl.className = 'saved-group-title'; collectionNameEl.textContent = collectionName;
+                const linkCount = document.createElement('span'); linkCount.className = 'saved-count'; linkCount.textContent = group.links.length + ' links';
+                collectionHead.append(collectionNameEl,linkCount);
+                const rename = document.createElement('button'); rename.className = 'mini'; rename.type = 'button'; rename.textContent = 'Rename title';
+                rename.addEventListener('click', () => renameCollection(subject, collectionName));
+                collection.append(collectionHead,rename);
+
+                const controls = document.createElement('div'); controls.className = 'saved-controls';
+                const copy = document.createElement('button'); copy.className = 'mini'; copy.type = 'button'; copy.textContent = 'Copy links';
+                copy.addEventListener('click', () => copyText(group.links.join('\n')));
+                const view = document.createElement('button'); view.className = 'mini'; view.type = 'button'; view.textContent = 'Show links';
+                view.setAttribute('aria-expanded','false');
+                const linkPanel = document.createElement('div'); linkPanel.className = 'saved-link-panel';
+                linkPanel.setAttribute('aria-label', subject + ', ' + collectionName + ', Chapter ' + chapterNumber);
+                view.addEventListener('click', () => showGroup(group,linkPanel,view));
+                const del = document.createElement('button'); del.className = 'mini delete'; del.type = 'button'; del.textContent = 'Delete collection';
+                del.addEventListener('click', () => deleteGroup(group));
+                const download = document.createElement('button'); download.className = 'mini download-pdf-btn'; download.type = 'button'; download.textContent = 'Download PDF';
+                download.disabled = downloadInProgress;
+                const status = document.createElement('div'); status.className = 'download-status'; status.setAttribute('role','status'); status.setAttribute('aria-live','polite');
+                download.addEventListener('click', () => downloadGroupPdf(group,status));
+                controls.append(copy,view,del,download);
+                collection.append(controls,status,linkPanel);
+                chapterContent.append(collection);
+              });
             });
-            collections.append(collection);
+            chapterDetails.append(chapterContent);
+            chapterList.append(chapterDetails);
           });
-          book.append(head,collections);
+          bookContent.append(chapterList);
+          book.append(bookContent);
           list.append(book);
         });
       }
