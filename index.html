@@ -228,7 +228,7 @@
         <p class="side-desc">Books are listed below. Each book can contain separately titled link collections.</p>
         <button class="btn primary" id="addSubjectBtn" type="button" style="width:100%;margin:0 0 14px">＋ Add Subject</button>
         <div class="stats">
-          <div class="stat"><strong id="savedGroups">0</strong><span>Saved groups</span></div>
+          <div class="stat"><strong id="savedGroups">0</strong><span>Books / subjects</span></div>
           <div class="stat"><strong id="savedTotal">0</strong><span>Total links</span></div>
         </div>
         <button class="btn secondary" id="downloadAllBtn" type="button" style="width:100%;margin:0 0 4px" disabled>Choose books / titles to download (PDF)</button>
@@ -790,13 +790,13 @@
       function renderSaved() {
         const list = $('savedList');
         const totalLinks = groups.reduce((sum, g) => sum + g.links.length, 0);
-        const bookNames = [...new Set(groups.map(g => g.subject))];
+        const bookNames = [...new Set([...Object.keys(subjects), ...groups.map(g => g.subject)])];
         $('savedGroups').textContent = bookNames.length;
         $('savedTotal').textContent = totalLinks;
         $('exportBtn').disabled = groups.length === 0;
         $('downloadAllBtn').disabled = groups.length === 0 || downloadInProgress;
-        if (!groups.length) {
-          list.innerHTML = '<div class="side-empty">No saved links yet. Generate a set, add a subject if needed, and save each generated set with its own title.</div>';
+        if (!bookNames.length) {
+          list.innerHTML = '<div class="side-empty">No books yet. Use Add Subject to create your first book.</div>';
           return;
         }
         list.replaceChildren();
@@ -815,6 +815,11 @@
           const count = document.createElement('span'); count.className = 'saved-count'; count.textContent = bookGroups.length + ' chapter group(s)';
           head.append(titleBox,count);
           const collections = document.createElement('div'); collections.className = 'saved-book-groups';
+          if (!distinctTitles.length) {
+            const empty = document.createElement('div'); empty.className = 'side-empty';
+            empty.textContent = 'No titled link collections yet. Generate links and save them here with a title.';
+            collections.append(empty);
+          }
 
           distinctTitles.sort((a,b) => a.localeCompare(b)).forEach(collectionName => {
             const titleGroups = bookGroups.filter(g => (g.title || ('Chapter ' + g.chapter)) === collectionName).sort((a,b) => a.chapter - b.chapter);
